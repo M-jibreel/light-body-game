@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shaggy Iridescent Silhouette - AI Creative Coding</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+
+        #ui {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            text-align: center;
+            pointer-events: none;
+            color: white;
+            text-shadow: 0 2px 10px rgba(0,0,0,0.5);
+            opacity: 0.8;
+        }
+
+        .loader {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #ff00ff;
+            font-weight: bold;
+            z-index: 100;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+
+        #video-feed {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loader" class="loader">INITIALIZING AI MASKING...</div>
+    
+    <div id="container">
+        <video id="video-feed" playsinline></video>
+        <div id="ui">
+            <h1 style="font-size: 1.2rem; margin-bottom: 5px;">CREATIVE + TECH = MAGIC</h1>
+            <p style="font-size: 0.8rem;">Move your body to generate the shaggy silhouette</p>
+        </div>
+    </div>
+
+    <script>
+        // --- CONFIGURATION ---
+        const MAX_PARTICLES = 15000;
+        const SHAGGY_TRAIL_LENGTH = 0.95; // Higher = longer trails
+        const IRIDESCENT_PALETTE = [
+            new THREE.Color(0x00ffff), // Cyan
+            new THREE.Color(0xff00ff), // Magenta
+            new THREE.Color(0xffff00), // Yellow
+            new THREE.Color(0x00ff00), // Green
+            new THREE.Color(0xffffff)  // White highlights
+        ];
+
+        let scene, camera, renderer, particles;
+        let videoElement, selfieSegmentation;
+        let maskCanvas, maskCtx;
+        let particleData = [];
+        let lastTimestamp = 0;
+
+        async function init() {
+            setupThreeJS();
+            setupMaskCanvas();
+            await setupCamera();
+            setupMediaPipe();
+            
+            animate();
+            document.getElementById('loader').style.display = 'none';
+        }
+
+        function setupThreeJS() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 5;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            // Particle System
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(MAX_PARTICLES * 3);
+            const colors = new Float32Array(MAX_PARTICLES * 3);
+            const sizes = new Float32Array(MAX_PARTICLES);
+
+            for (let i = 0; i < MAX_PARTICLES; i++) {
+                // Initial state: hidden off-screen
+                positions[i * 3] = 9999;
+                positions[i * 3 + 1] = 9999;
+                positions[i * 3 + 2] = 0;
+
+                const color = IRIDESCENT_PALETTE[Math.floor(Math.random() * IRIDESCENT_PALETTE.length)];
+                colors[i * 3] = color.r;
+                colors[i * 3 + 1] = color.g;
+                colors[i * 3 + 2] = color.b;
+
+                sizes[i] = Math.random() * 5 + 2;
+
+                particleData.push({
+                    vx: (Math.random() - 0.5) * 0.05,
+                    vy: (Math.random() - 0.5) * 0.05,
+                    life: Math.random(),
+                    decay: 0.01 + Math.random() * 0.02
+                });
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.08,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending,
+                sizeAttenuation: true
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function setupMaskCanvas() {
+            maskCanvas = document.createElement('canvas');
+            maskCtx = maskCanvas.getContext('2d');
+            // Low res mask for performance
+            maskCanvas.width = 128;
+            maskCanvas.height = 128;
+        }
+
+        async function setupCamera() {
+            videoElement = document.getElementById('video-feed');
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: 640, height: 480 },
+                audio: false
+            });
+            videoElement.srcObject = stream;
+            return new Promise((resolve) => {
+                videoElement.onloadedmetadata = () => {
+                    videoElement.play();
+                    resolve();
+                };
+            });
+        }
+
+        function setupMediaPipe() {
+            selfieSegmentation = new SelfieSegmentation({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`,
+            });
+
+            selfieSegmentation.setOptions({
+                modelSelection: 1, // 1 for "landscape" mode (more accurate)
+            });
+
+            selfieSegmentation.onResults(onResults);
+
+            // Trigger segmentation loop
+            async function detectionLoop() {
+                await selfieSegmentation.send({ image: videoElement });
+                requestAnimationFrame(detectionLoop);
+            }
+            detectionLoop();
+        }
+
+        function onResults(results) {
+            // Draw the mask to our hidden canvas
+            maskCtx.save();
+            maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+            maskCtx.drawImage(results.segmentationMask, 0, 0, maskCanvas.width, maskCanvas.height);
+            maskCtx.restore();
+
+            updateParticlesFromMask();
+        }
+
+        function updateParticlesFromMask() {
+            const imageData = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+            const data = imageData.data;
+            const positions = particles.geometry.attributes.position.array;
+            
+            // Randomly respawn a subset of particles inside the silhouette
+            const respawnRate = 300; 
+            let respawned = 0;
+
+            for (let i = 0; i < MAX_PARTICLES; i++) {
+                const pd = particleData[i];
+                
+                // 1. Particle Physics (Shaggy Movement)
+                positions[i * 3] += pd.vx;
+                positions[i * 3 + 1] += pd.vy;
+                
+                // Apply gravity-like "droop" for shaggy effect
+                pd.vy -= 0.001; 
+                pd.vx *= 0.98;
+                pd.vy *= 0.98;
+
+                pd.life -= pd.decay;
+
+                // 2. Respawn if dead
+                if (pd.life <= 0 && respawned < respawnRate) {
+                    // Find a random point in the mask
+                    const rx = Math.floor(Math.random() * maskCanvas.width);
+                    const ry = Math.floor(Math.random() * maskCanvas.height);
+                    const idx = (ry * maskCanvas.width + rx) * 4;
+
+                    // If pixel is in the body (mask is white/alpha)
+                    if (data[idx] > 100) { 
+                        // Map 2D mask coords to 3D world coords
+                        // Note: Video is usually mirrored or flipped, we adjust for full-screen feel
+                        positions[i * 3] = ((rx / maskCanvas.width) - 0.5) * 12;
+                        positions[i * 3 + 1] = ((1.0 - ry / maskCanvas.height) - 0.5) * 9;
+                        
+                        pd.life = 1.0;
+                        pd.vx = (Math.random() - 0.5) * 0.1;
+                        pd.vy = (Math.random() - 0.5) * 0.1;
+                        respawned++;
+                    } else {
+                        // Move dead particles far away
+                        positions[i * 3] = 9999;
+                    }
+                }
+            }
+
+            particles.geometry.attributes.position.needsUpdate = true;
+        }
+
+        function animate(timestamp) {
+            requestAnimationFrame(animate);
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
